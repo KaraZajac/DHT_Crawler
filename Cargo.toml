@@ -1,6 +1,6 @@
 [package]
 name = "blackwidow"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 [dependencies]
@@ -13,3 +13,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 fastrand = "2"
 hex = "0.4"
 arboard = "3"
+
+[patch.crates-io]
+# Re-exports RequestTypeSpecific, GetPeersRequestArguments, PutRequest for passive DHT discovery
+mainline = { git = "https://github.com/KaraZajac/mainline.git", branch = "export-request-types" }

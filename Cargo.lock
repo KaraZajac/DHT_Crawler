@@ -1766,8 +1766,7 @@ checksum = "a1dc47f592c06f33f8e3aea9591776ec7c9f9e4124778ff8a3c3b87159f7e593"
 [[package]]
 name = "mainline"
 version = "6.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25a63308d09029a1530665c9f7c51707071d89486b173a41b1ca5768111c989f"
+source = "git+https://github.com/KaraZajac/mainline.git?branch=export-request-types#2fd5ba43172742806eabc8ac3344be8c2bde5679"
 dependencies = [
  "crc",
  "digest",
