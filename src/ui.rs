@@ -20,7 +20,7 @@ pub struct App {
     pub message: String,
     pub show_download_menu: bool,
     pub selected_for_download: Option<TorrentEntry>,
-    /// Index of selected option in download menu (0 = Copy magnet URL, 1 = Save magnet to file).
+    /// Index of selected option in download menu (0 = Copy, 1 = Save to file, 2 = Open in BitTorrent).
     pub download_menu_index: usize,
 }
 
@@ -68,7 +68,7 @@ impl App {
     }
 
     pub fn download_menu_next(&mut self) {
-        self.download_menu_index = (self.download_menu_index + 1).min(1);
+        self.download_menu_index = (self.download_menu_index + 1).min(2);
     }
 
     pub fn download_menu_previous(&mut self) {
@@ -195,7 +195,7 @@ fn format_size(n: u64) -> String {
 
 fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: usize) {
     let area = frame.area();
-    let popup = centered_rect(area, 56, 10);
+    let popup = centered_rect(area, 70, 20);
     let block = Block::default()
         .title(" Download ")
         .borders(Borders::ALL);
@@ -208,23 +208,31 @@ fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: u
         width: popup.width.saturating_sub(2),
         height: popup.height.saturating_sub(2),
     };
-    let full_name = entry.name.trim();
-    let name_display = if full_name.is_empty() {
-        entry.hash.clone()
-    } else {
-        format!("{} | {}", full_name, entry.hash)
+    let w = inner.width as usize;
+    let truncate = |s: &str, max: usize| -> String {
+        let s = s.trim();
+        if s.is_empty() { "—".into() } else { s.chars().take(max).collect::<String>() }
     };
-    let details = format!("{} | {}", format_size(entry.length), entry.date);
-    let line1 = Line::from(Span::styled(
-        name_display.chars().take(inner.width as usize - 2).collect::<String>(),
-        Style::default().add_modifier(Modifier::BOLD),
-    ));
-    let line2 = Line::from(details);
-    let options = [
-        "Copy magnet URL",
-        "Save magnet to file",
+    let name_val = truncate(&entry.name, w.saturating_sub(8));
+    let hash_val = if entry.hash.len() > w.saturating_sub(8) {
+        format!("{}...", &entry.hash[..w.saturating_sub(11)])
+    } else {
+        entry.hash.clone()
+    };
+    let creation = if entry.creation_date.is_empty() { "—" } else { entry.creation_date.trim() };
+    let comment_val = truncate(&entry.comment, w.saturating_sub(12));
+
+    let mut lines = vec![
+        Line::from(format!("Name: {}", name_val)),
+        Line::from(format!("Hash: {}", hash_val)),
+        Line::from(format!("Length: {}", format_size(entry.length))),
+        Line::from(format!("Pieces: {}", entry.pieces)),
+        Line::from(format!("Files: {}", entry.files)),
+        Line::from(format!("Creation Date: {}", creation)),
+        Line::from(format!("Comment: {}", comment_val)),
+        Line::from(""),
     ];
-    let mut option_lines = vec![line1, line2, Line::from("")];
+    let options = ["Copy magnet URL", "Save magnet to file", "Open in BitTorrent"];
     let row_width = inner.width as usize;
     for (i, label) in options.iter().enumerate() {
         let is_selected = i == selected_index;
@@ -236,11 +244,11 @@ fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: u
         } else {
             Style::default()
         };
-        option_lines.push(Line::from(Span::styled(full_row, style)));
+        lines.push(Line::from(Span::styled(full_row, style)));
     }
-    option_lines.push(Line::from(""));
-    option_lines.push(Line::from("↑/↓ Select  Enter Run  Esc Close"));
-    let para = Paragraph::new(option_lines).wrap(Wrap { trim: true });
+    lines.push(Line::from(""));
+    lines.push(Line::from("↑/↓ Select  Enter Run  Esc Close"));
+    let para = Paragraph::new(lines).wrap(Wrap { trim: true });
     frame.render_widget(para, inner);
 }
 

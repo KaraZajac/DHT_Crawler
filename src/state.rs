@@ -13,6 +13,14 @@ pub struct TorrentEntry {
     pub path: String,
     pub length: u64,
     pub date: NaiveDate,
+    /// Number of pieces (from metadata).
+    pub pieces: u32,
+    /// Number of files (from metadata).
+    pub files: usize,
+    /// Creation date from torrent if present (e.g. "2024-01-15" or empty).
+    pub creation_date: String,
+    /// Comment from torrent if present.
+    pub comment: String,
 }
 
 /// Shared state for the app: torrents list and DHT connection status.

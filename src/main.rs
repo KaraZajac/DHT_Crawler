@@ -13,9 +13,47 @@ use std::time::Duration;
 use state::{ConnectionStatus, TorrentEntry};
 use ui::App;
 
+/// Build magnet URI; adds dn= (name) and xl= (length) when present for richer magnets.
+fn magnet_uri(entry: &TorrentEntry) -> String {
+    let base = format!("magnet:?xt=urn:btih:{}", entry.hash);
+    let mut params = Vec::new();
+    if !entry.name.trim().is_empty() {
+        let encoded = url_encode_simple(entry.name.trim());
+        if !encoded.is_empty() {
+            params.push(format!("dn={}", encoded));
+        }
+    }
+    if entry.length > 0 {
+        params.push(format!("xl={}", entry.length));
+    }
+    if params.is_empty() {
+        base
+    } else {
+        format!("{}&{}", base, params.join("&"))
+    }
+}
+
+fn url_encode_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().take(200) {
+        match c {
+            '&' => out.push_str("%26"),
+            '%' => out.push_str("%25"),
+            '=' => out.push_str("%3D"),
+            ' ' => out.push_str("%20"),
+            '?' => out.push_str("%3F"),
+            '#' => out.push_str("%23"),
+            '+' => out.push_str("%2B"),
+            c if c.is_ascii() && !c.is_control() => out.push(c),
+            c => out.push_str(&format!("%{:02X}", c as u32)),
+        }
+    }
+    out
+}
+
 /// Save magnet URL to a file; returns status message for the UI.
 fn save_magnet_to_file(entry: &TorrentEntry) -> String {
-    let magnet = format!("magnet:?xt=urn:btih:{}", entry.hash);
+    let magnet = magnet_uri(entry);
     let safe_name: String = entry
         .name
         .chars()
@@ -33,7 +71,7 @@ fn save_magnet_to_file(entry: &TorrentEntry) -> String {
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
         .join(&filename);
     match std::fs::write(&path, &magnet) {
-        Ok(()) => format!("Saved to {}", path.display()),
+        Ok(()) => format!("Saved to {}", filename),
         Err(e) => format!("Save failed: {}", e),
     }
 }
@@ -84,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             if let Some(ref e) = app.selected_for_download {
                                 match app.download_menu_index {
                                     0 => {
-                                        let magnet = format!("magnet:?xt=urn:btih:{}", e.hash);
+                                        let magnet = magnet_uri(e);
                                         if let Ok(mut clip) = arboard::Clipboard::new() {
                                             let _ = clip.set_text(&magnet);
                                             app.message = "Magnet link copied.".to_string();
@@ -92,8 +130,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             app.message = format!("Magnet: {}", magnet);
                                         }
                                     }
-                                    1 => {
+                                     1 => {
                                         app.message = save_magnet_to_file(e);
+                                    }
+                                    2 => {
+                                        let magnet = magnet_uri(e);
+                                        match opener::open(&magnet) {
+                                            Ok(()) => app.message = "Opened in default client.".to_string(),
+                                            Err(err) => app.message = format!("Open failed: {}", err),
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -102,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                         KeyCode::Char('1') => {
                             if let Some(ref e) = app.selected_for_download {
-                                let magnet = format!("magnet:?xt=urn:btih:{}", e.hash);
+                                let magnet = magnet_uri(e);
                                 if let Ok(mut clip) = arboard::Clipboard::new() {
                                     let _ = clip.set_text(&magnet);
                                     app.message = "Magnet link copied.".to_string();
@@ -115,6 +160,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Char('2') => {
                             if let Some(ref e) = app.selected_for_download {
                                 app.message = save_magnet_to_file(e);
+                            }
+                            app.close_download_menu();
+                        }
+                        KeyCode::Char('3') => {
+                            if let Some(ref e) = app.selected_for_download {
+                                let magnet = magnet_uri(e);
+                                match opener::open(&magnet) {
+                                    Ok(()) => app.message = "Opened in default client.".to_string(),
+                                    Err(err) => app.message = format!("Open failed: {}", err),
+                                }
                             }
                             app.close_download_menu();
                         }

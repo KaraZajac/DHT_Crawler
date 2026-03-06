@@ -33,6 +33,29 @@ fn id_to_hex(id: &Id) -> String {
         .collect::<String>()
 }
 
+/// Parse root-level creation date and comment from full torrent bytes (when present).
+/// When metadata is from magnet/DHT, torrent_bytes may be info-only so this often returns empty.
+fn parse_root_metadata(torrent_bytes: &[u8]) -> (String, String) {
+    let root = match librqbit::torrent_from_bytes::<librqbit::ByteBufOwned>(torrent_bytes) {
+        Ok(r) => r,
+        Err(_) => return (String::new(), String::new()),
+    };
+    let creation_date = root
+        .creation_date
+        .map(|ts| {
+            chrono::DateTime::from_timestamp(ts as i64, 0)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| ts.to_string())
+        })
+        .unwrap_or_default();
+    let comment = root
+        .comment
+        .as_ref()
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    (creation_date, comment)
+}
+
 /// RequestFilter that forwards info_hashes from incoming announcements (get_peers and announce_peer) to `tx`.
 #[derive(Debug)]
 struct PassiveDiscoveryFilter {
@@ -113,6 +136,7 @@ pub fn run_dht_thread(
             let _ = tx.send(hash);
         }
 
+        // Keep rate modest (~10/sec) to avoid overloading the shared DHT network.
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -175,6 +199,10 @@ pub async fn run_metadata_loop(
                             .unwrap_or_default()
                     });
                 let length = meta.lengths.total_length();
+                let pieces_len = meta.info.pieces.as_ref().len();
+                let pieces = (pieces_len / 20) as u32; // each piece hash is 20 bytes
+                let files = meta.file_infos.len();
+                let (creation_date, comment) = parse_root_metadata(meta.torrent_bytes.as_ref());
                 let entry = TorrentEntry {
                     id: 0, // assigned below for new entries only
                     hash: hash.clone(),
@@ -182,6 +210,10 @@ pub async fn run_metadata_loop(
                     path: String::new(),
                     length,
                     date: Utc::now().date_naive(),
+                    pieces,
+                    files,
+                    creation_date,
+                    comment,
                 };
                 to_add.borrow_mut().push(entry);
             }
