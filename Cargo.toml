@@ -1,0 +1,15 @@
+[package]
+name = "blackwidow"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ratatui = "0.28"
+crossterm = "0.28"
+chrono = "0.4"
+mainline = "6.1"
+librqbit = "8.1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+fastrand = "2"
+hex = "0.4"
+arboard = "3"
