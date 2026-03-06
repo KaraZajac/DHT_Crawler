@@ -13,6 +13,31 @@ use std::time::Duration;
 use state::{ConnectionStatus, TorrentEntry};
 use ui::App;
 
+/// Save magnet URL to a file; returns status message for the UI.
+fn save_magnet_to_file(entry: &TorrentEntry) -> String {
+    let magnet = format!("magnet:?xt=urn:btih:{}", entry.hash);
+    let safe_name: String = entry
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+        .take(80)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let filename = if safe_name.is_empty() {
+        format!("{}.magnet", entry.hash)
+    } else {
+        format!("{}.magnet", safe_name.replace(' ', "_"))
+    };
+    let path = std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join(&filename);
+    match std::fs::write(&path, &magnet) {
+        Ok(()) => format!("Saved to {}", path.display()),
+        Err(e) => format!("Save failed: {}", e),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -41,7 +66,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new(Arc::clone(&torrents), connection.clone());
 
     loop {
-        let list = torrents_main.lock().unwrap().clone();
+        let mut list = torrents_main.lock().unwrap().clone();
+        list.sort_by_key(|e| e.id);
         terminal.draw(|frame| app.draw(frame, &list))?;
 
         if event::poll(Duration::from_millis(100))? {
@@ -52,6 +78,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if app.show_download_menu {
                     match key.code {
                         KeyCode::Esc => app.close_download_menu(),
+                        KeyCode::Up => app.download_menu_previous(),
+                        KeyCode::Down => app.download_menu_next(),
+                        KeyCode::Enter => {
+                            if let Some(ref e) = app.selected_for_download {
+                                match app.download_menu_index {
+                                    0 => {
+                                        let magnet = format!("magnet:?xt=urn:btih:{}", e.hash);
+                                        if let Ok(mut clip) = arboard::Clipboard::new() {
+                                            let _ = clip.set_text(&magnet);
+                                            app.message = "Magnet link copied.".to_string();
+                                        } else {
+                                            app.message = format!("Magnet: {}", magnet);
+                                        }
+                                    }
+                                    1 => {
+                                        app.message = save_magnet_to_file(e);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            app.close_download_menu();
+                        }
                         KeyCode::Char('1') => {
                             if let Some(ref e) = app.selected_for_download {
                                 let magnet = format!("magnet:?xt=urn:btih:{}", e.hash);
@@ -65,7 +113,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             app.close_download_menu();
                         }
                         KeyCode::Char('2') => {
-                            app.message = "Download here: not implemented (use 1 to copy magnet).".to_string();
+                            if let Some(ref e) = app.selected_for_download {
+                                app.message = save_magnet_to_file(e);
+                            }
                             app.close_download_menu();
                         }
                         _ => {}

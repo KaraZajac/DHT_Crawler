@@ -9,11 +9,9 @@ pub struct TorrentEntry {
     pub id: u64,
     pub hash: String,
     pub name: String,
+    #[allow(dead_code)]
     pub path: String,
     pub length: u64,
-    pub ctime: u64,
-    pub click: u64,
-    pub lastac: Option<u64>,
     pub date: NaiveDate,
 }
 

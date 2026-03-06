@@ -1,18 +1,16 @@
-//! DHT spider: mainline DHT discovers info hashes, librqbit fetches metadata.
+//! DHT spider: mainline DHT discovers info hashes (passive + active), librqbit fetches metadata.
 //!
-//! ## Passive discovery (get_peers / announce_peer)
-//! The mainline (and dht) crates support a `RequestFilter` in server mode, and internally they have
-//! `RequestTypeSpecific::GetPeers(GetPeersRequestArguments { info_hash })` and
-//! `PutRequestSpecific::AnnouncePeer(AnnouncePeerRequestArguments { info_hash, .. })`. Neither crate
-//! re-exports `RequestTypeSpecific` (or `GetPeersRequestArguments`), so we cannot match on
-//! `request.request_type` to extract info_hashes in our filter. Until those types are exported (e.g.
-//! issue/PR on the crate), we use active discovery only: repeated `get_peers(random_id)` and send
-//! hashes that return peers.
+//! We receive announcements from the network: a [mainline] RequestFilter (patched fork) captures
+//! info_hashes from incoming get_peers and announce_peer requests. Active discovery runs
+//! get_peers(random_id) as a fallback.
 
 use crate::state::{ConnectionStatus, TorrentEntry};
 use chrono::Utc;
 use librqbit::{AddTorrent, Session};
-use mainline::{Dht, Id};
+use mainline::{
+    GetPeersRequestArguments, Dht, Id, PutRequest, PutRequestSpecific, RequestFilter,
+    RequestTypeSpecific, ServerSettings,
+};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -35,14 +33,54 @@ fn id_to_hex(id: &Id) -> String {
         .collect::<String>()
 }
 
-/// Run the DHT node (mainline) in server mode; discover info hashes by querying get_peers with random ids.
-/// Sends discovered hashes (that returned peers) to `tx`.
+/// RequestFilter that forwards info_hashes from incoming announcements (get_peers and announce_peer) to `tx`.
+#[derive(Debug)]
+struct PassiveDiscoveryFilter {
+    tx: Arc<std::sync::mpsc::Sender<String>>,
+}
+
+impl Clone for PassiveDiscoveryFilter {
+    fn clone(&self) -> Self {
+        Self {
+            tx: Arc::clone(&self.tx),
+        }
+    }
+}
+
+impl RequestFilter for PassiveDiscoveryFilter {
+    fn allow_request(
+        &self,
+        request: &mainline::RequestSpecific,
+        _from: std::net::SocketAddrV4,
+    ) -> bool {
+        let info_hash = match &request.request_type {
+            RequestTypeSpecific::GetPeers(GetPeersRequestArguments { info_hash }) => info_hash,
+            RequestTypeSpecific::Put(PutRequest {
+                put_request_type: PutRequestSpecific::AnnouncePeer(args),
+                ..
+            }) => &args.info_hash,
+            _ => return true,
+        };
+        let _ = self.tx.send(id_to_hex(info_hash));
+        true
+    }
+}
+
+/// Run the DHT node (mainline) in server mode with a filter that captures incoming announcements
+/// (get_peers and announce_peer) and sends their info_hashes to `tx`. Also runs active discovery:
+/// get_peers(random_id) for hashes that return peers. Sends all discovered hashes to `tx`.
 pub fn run_dht_thread(
     tx: std::sync::mpsc::Sender<String>,
     connection: ConnectionStatus,
 ) {
+    let tx = Arc::new(tx);
+    let filter: Box<dyn RequestFilter> = Box::new(PassiveDiscoveryFilter { tx: Arc::clone(&tx) });
     let dht = match Dht::builder()
         .server_mode()
+        .server_settings(ServerSettings {
+            filter,
+            ..ServerSettings::default()
+        })
         .bootstrap(DHT_BOOTSTRAP)
         .build()
     {
@@ -118,7 +156,6 @@ pub async fn run_metadata_loop(
         }
 
         let to_add: RefCell<Vec<TorrentEntry>> = RefCell::new(Vec::new());
-        let next_id_ref: RefCell<u64> = RefCell::new(next_id);
         session.with_torrents(|iter| {
             for (_idx, tor) in iter {
                 let hash = hex::encode(tor.shared.info_hash.0);
@@ -138,26 +175,20 @@ pub async fn run_metadata_loop(
                             .unwrap_or_default()
                     });
                 let length = meta.lengths.total_length();
-                let id = *next_id_ref.borrow();
-                next_id_ref.replace(id + 1);
                 let entry = TorrentEntry {
-                    id,
+                    id: 0, // assigned below for new entries only
                     hash: hash.clone(),
                     name: name.chars().take(200).collect::<String>(),
                     path: String::new(),
                     length,
-                    ctime: 0,
-                    click: 0,
-                    lastac: None,
                     date: Utc::now().date_naive(),
                 };
                 to_add.borrow_mut().push(entry);
             }
         });
 
-        let new_entries = to_add.into_inner();
-        next_id = *next_id_ref.borrow();
-        let new_entries: Vec<_> = new_entries
+        let to_add = to_add.into_inner();
+        let new_entries: Vec<_> = to_add
             .into_iter()
             .filter(|e| !added_hashes.contains(&e.hash))
             .collect();
@@ -165,12 +196,16 @@ pub async fn run_metadata_loop(
             added_hashes.insert(e.hash.clone());
             pending_hashes.remove(&e.hash);
         }
-        if !new_entries.is_empty() {
+        let new_count = new_entries.len();
+        if new_count > 0 {
+            let start_id = next_id;
             if let Ok(mut list) = torrents.lock() {
-                for e in new_entries {
-                    list.push(e);
+                for (i, e) in new_entries.into_iter().enumerate() {
+                    let id = start_id + i as u64;
+                    list.push(TorrentEntry { id, ..e });
                 }
             }
+            next_id += new_count as u64;
         }
 
         tokio::time::sleep(Duration::from_secs(2)).await;

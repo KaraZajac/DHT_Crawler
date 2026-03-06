@@ -10,7 +10,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 use std::sync::{Arc, Mutex};
 
-const TABLE_HEADER: &[&str] = &["ID", "Hash", "Name", "Path", "Length", "Ctime", "Click", "Lastac", "Date"];
+const TABLE_HEADER: &[&str] = &["ID", "Hash", "Name", "Size", "Date"];
 
 pub struct App {
     #[allow(dead_code)]
@@ -20,6 +20,8 @@ pub struct App {
     pub message: String,
     pub show_download_menu: bool,
     pub selected_for_download: Option<TorrentEntry>,
+    /// Index of selected option in download menu (0 = Copy magnet URL, 1 = Save magnet to file).
+    pub download_menu_index: usize,
 }
 
 impl App {
@@ -31,6 +33,7 @@ impl App {
             message: String::new(),
             show_download_menu: false,
             selected_for_download: None,
+            download_menu_index: 0,
         }
     }
 
@@ -54,6 +57,7 @@ impl App {
             if i < torrents.len() {
                 self.selected_for_download = Some(torrents[i].clone());
                 self.show_download_menu = true;
+                self.download_menu_index = 0;
             }
         }
     }
@@ -61,6 +65,14 @@ impl App {
     pub fn close_download_menu(&mut self) {
         self.show_download_menu = false;
         self.selected_for_download = None;
+    }
+
+    pub fn download_menu_next(&mut self) {
+        self.download_menu_index = (self.download_menu_index + 1).min(1);
+    }
+
+    pub fn download_menu_previous(&mut self) {
+        self.download_menu_index = self.download_menu_index.saturating_sub(1);
     }
 
     pub fn draw(&mut self, frame: &mut Frame, torrents: &[TorrentEntry]) {
@@ -85,7 +97,6 @@ impl App {
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Min(0),
-                Constraint::Length(14),
                 Constraint::Length(2),
             ])
             .split(header_inner);
@@ -95,34 +106,24 @@ impl App {
         frame.render_widget(title, header_chunks[0]);
 
         let connected = self.connection.get();
-        let (bullet, status_text) = if connected {
-            ("● ", "connected")
-        } else {
-            ("○ ", "disconnected")
-        };
+        let bullet = if connected { "●" } else { "○" };
         let status_style = if connected {
             Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
         };
-        let status = Paragraph::new(Line::from(vec![
-            Span::styled(bullet, status_style),
-            Span::styled(status_text, status_style),
-        ]));
+        let status = Paragraph::new(Line::from(Span::styled(bullet, status_style)));
         frame.render_widget(status, header_chunks[1]);
 
         let rows: Vec<Row> = torrents
             .iter()
             .map(|t| {
+                let hash_short = if t.hash.len() > 6 { &t.hash[..6] } else { t.hash.as_str() };
                 Row::new(vec![
                     Cell::from(t.id.to_string()),
-                    Cell::from(if t.hash.len() > 12 { format!("{}..", &t.hash[..12]) } else { t.hash.clone() }),
-                    Cell::from(t.name.chars().take(25).collect::<String>()),
-                    Cell::from(t.path.chars().take(15).collect::<String>()),
+                    Cell::from(hash_short),
+                    Cell::from(t.name.chars().take(76).collect::<String>()),
                     Cell::from(format_size(t.length)),
-                    Cell::from(t.ctime.to_string()),
-                    Cell::from(t.click.to_string()),
-                    Cell::from(t.lastac.map(|u| u.to_string()).unwrap_or_default()),
                     Cell::from(t.date.to_string()),
                 ])
             })
@@ -130,13 +131,9 @@ impl App {
 
         let widths = [
             Constraint::Length(6),
-            Constraint::Length(14),
-            Constraint::Length(27),
-            Constraint::Length(17),
-            Constraint::Length(10),
-            Constraint::Length(10),
-            Constraint::Length(6),
             Constraint::Length(8),
+            Constraint::Length(76),
+            Constraint::Length(10),
             Constraint::Length(12),
         ];
         let table = Table::new(rows, widths)
@@ -175,7 +172,7 @@ impl App {
 
         if self.show_download_menu {
             if let Some(ref entry) = self.selected_for_download {
-                draw_download_menu(frame, entry);
+                draw_download_menu(frame, entry, self.download_menu_index);
             }
         }
     }
@@ -196,13 +193,12 @@ fn format_size(n: u64) -> String {
     }
 }
 
-fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry) {
+fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: usize) {
     let area = frame.area();
-    let popup = centered_rect(area, 50, 8);
+    let popup = centered_rect(area, 56, 10);
     let block = Block::default()
         .title(" Download ")
-        .borders(Borders::ALL)
-        .style(Style::default().bg(Color::Black));
+        .borders(Borders::ALL);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
 
@@ -212,16 +208,39 @@ fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry) {
         width: popup.width.saturating_sub(2),
         height: popup.height.saturating_sub(2),
     };
-    let _magnet = format!("magnet:?xt=urn:btih:{}", entry.hash);
-    let text = vec![
-        Line::from(format!("Name: {}", entry.name.chars().take(40).collect::<String>())),
-        Line::from(""),
-        Line::from("1. Copy magnet link (to clipboard)"),
-        Line::from("2. Download here (add to session with save path)"),
-        Line::from(""),
-        Line::from("Esc: Close  |  1: Copy magnet  |  2: Download here"),
+    let full_name = entry.name.trim();
+    let name_display = if full_name.is_empty() {
+        entry.hash.clone()
+    } else {
+        format!("{} | {}", full_name, entry.hash)
+    };
+    let details = format!("{} | {}", format_size(entry.length), entry.date);
+    let line1 = Line::from(Span::styled(
+        name_display.chars().take(inner.width as usize - 2).collect::<String>(),
+        Style::default().add_modifier(Modifier::BOLD),
+    ));
+    let line2 = Line::from(details);
+    let options = [
+        "Copy magnet URL",
+        "Save magnet to file",
     ];
-    let para = Paragraph::new(text).wrap(Wrap { trim: true });
+    let mut option_lines = vec![line1, line2, Line::from("")];
+    let row_width = inner.width as usize;
+    for (i, label) in options.iter().enumerate() {
+        let is_selected = i == selected_index;
+        let cursor = if is_selected { "> " } else { "  " };
+        let padding = row_width.saturating_sub(cursor.len() + label.len());
+        let full_row = format!("{}{}{}", cursor, label, " ".repeat(padding));
+        let style = if is_selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        option_lines.push(Line::from(Span::styled(full_row, style)));
+    }
+    option_lines.push(Line::from(""));
+    option_lines.push(Line::from("↑/↓ Select  Enter Run  Esc Close"));
+    let para = Paragraph::new(option_lines).wrap(Wrap { trim: true });
     frame.render_widget(para, inner);
 }
 
