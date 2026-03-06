@@ -1,8 +1,10 @@
 //! DHT spider: mainline DHT discovers info hashes (passive + active), librqbit fetches metadata.
 //!
-//! We receive announcements from the network: a [mainline] RequestFilter (patched fork) captures
-//! info_hashes from incoming get_peers and announce_peer requests. Active discovery runs
-//! get_peers(random_id) as a fallback.
+//! How the DHT works here: we contact DHT_BOOTSTRAP nodes once at startup to get an initial
+//! routing table. We do not keep re-querying bootstrap nodes (they are just the door in).
+//! After that, every get_peers and find_node request uses nodes from our routing table, and
+//! responses from the network add more nodes to that table. We periodically call find_node
+//! to refresh and expand the routing table so we don't rely only on the initial bootstrap.
 
 use crate::state::{ConnectionStatus, TorrentEntry};
 use chrono::Utc;
@@ -12,11 +14,25 @@ use mainline::{
     RequestTypeSpecific, ServerSettings,
 };
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const MAX_CONCURRENT_MAGNETS: usize = 500;
+/// Evict hashes that have been waiting for metadata longer than this (treat as failed), so we free slots for new ones.
+const PENDING_TIMEOUT: Duration = Duration::from_secs(300); // 5 minutes
+
+/// Controls whether to use passive discovery (incoming get_peers/announce_peer) and/or active discovery (get_peers(random_id) loop),
+/// and how often to run find_node to refresh the routing table.
+#[derive(Clone)]
+pub struct DhtDiscoveryConfig {
+    pub passive: bool,
+    pub active: bool,
+    /// Run find_node this often (seconds) to refresh/expand the routing table. Only used when active discovery is on.
+    pub find_node_interval_secs: u64,
+    /// Number of find_node calls per refresh (burst). Only used when active discovery is on.
+    pub find_node_burst_size: usize,
+}
+
 /// Bootstrap nodes to join the Mainline DHT (all point at the same global network).
 const DHT_BOOTSTRAP: &[&str] = &[
     "router.bittorrent.com:6881",
@@ -24,6 +40,7 @@ const DHT_BOOTSTRAP: &[&str] = &[
     "dht.transmissionbt.com:6881",
     "router.bitcomet.com:6881",
     "dht.libtorrent.org:25401",
+    "dht.aelitis.com:6881",
 ];
 
 fn id_to_hex(id: &Id) -> String {
@@ -56,16 +73,17 @@ fn parse_root_metadata(torrent_bytes: &[u8]) -> (String, String) {
     (creation_date, comment)
 }
 
-/// RequestFilter that forwards info_hashes from incoming announcements (get_peers and announce_peer) to `tx`.
+/// RequestFilter that optionally forwards info_hashes from incoming announcements to `tx`.
+/// When `tx` is None, passive discovery is disabled (no hashes sent).
 #[derive(Debug)]
 struct PassiveDiscoveryFilter {
-    tx: Arc<std::sync::mpsc::Sender<String>>,
+    tx: Option<Arc<std::sync::mpsc::Sender<String>>>,
 }
 
 impl Clone for PassiveDiscoveryFilter {
     fn clone(&self) -> Self {
         Self {
-            tx: Arc::clone(&self.tx),
+            tx: self.tx.clone(),
         }
     }
 }
@@ -76,6 +94,7 @@ impl RequestFilter for PassiveDiscoveryFilter {
         request: &mainline::RequestSpecific,
         _from: std::net::SocketAddrV4,
     ) -> bool {
+        let Some(ref tx) = self.tx else { return true };
         let info_hash = match &request.request_type {
             RequestTypeSpecific::GetPeers(GetPeersRequestArguments { info_hash }) => info_hash,
             RequestTypeSpecific::Put(PutRequest {
@@ -84,20 +103,25 @@ impl RequestFilter for PassiveDiscoveryFilter {
             }) => &args.info_hash,
             _ => return true,
         };
-        let _ = self.tx.send(id_to_hex(info_hash));
+        let _ = tx.send(id_to_hex(info_hash));
         true
     }
 }
 
-/// Run the DHT node (mainline) in server mode with a filter that captures incoming announcements
-/// (get_peers and announce_peer) and sends their info_hashes to `tx`. Also runs active discovery:
-/// get_peers(random_id) for hashes that return peers. Sends all discovered hashes to `tx`.
+/// Run the DHT node (mainline) in server mode. If config.passive, captures incoming
+/// get_peers/announce_peer and sends info_hashes to `tx`. If config.active, runs get_peers(random_id)
+/// loop. Either or both can be enabled via config.
 pub fn run_dht_thread(
     tx: std::sync::mpsc::Sender<String>,
     connection: ConnectionStatus,
+    config: DhtDiscoveryConfig,
 ) {
-    let tx = Arc::new(tx);
-    let filter: Box<dyn RequestFilter> = Box::new(PassiveDiscoveryFilter { tx: Arc::clone(&tx) });
+    let tx_opt: Option<Arc<std::sync::mpsc::Sender<String>>> = if config.passive {
+        Some(Arc::new(tx.clone()))
+    } else {
+        None
+    };
+    let filter: Box<dyn RequestFilter> = Box::new(PassiveDiscoveryFilter { tx: tx_opt });
     let dht = match Dht::builder()
         .server_mode()
         .server_settings(ServerSettings {
@@ -117,9 +141,25 @@ pub fn run_dht_thread(
     dht.bootstrapped();
     connection.set_connected(true);
 
+    if !config.active {
+        // Passive-only: keep thread and DHT alive so we keep receiving.
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+    }
+
     let mut seen = HashSet::<[u8; 20]>::new();
+    let find_node_interval = Duration::from_secs(config.find_node_interval_secs);
+    let mut last_find_node = Instant::now();
 
     loop {
+        if last_find_node.elapsed() >= find_node_interval {
+            for _ in 0..config.find_node_burst_size {
+                let _ = dht.find_node(Id::random());
+            }
+            last_find_node = Instant::now();
+        }
+
         let random_id = Id::random();
         let id_bytes = *random_id.as_bytes();
         if seen.contains(&id_bytes) {
@@ -146,6 +186,7 @@ pub async fn run_metadata_loop(
     rx: std::sync::mpsc::Receiver<String>,
     torrents: Arc<Mutex<Vec<TorrentEntry>>>,
     mut next_id: u64,
+    max_concurrent_magnets: usize,
 ) {
     let download_dir = std::env::temp_dir().join("blackwidow_spider");
     let _ = std::fs::create_dir_all(&download_dir);
@@ -158,17 +199,40 @@ pub async fn run_metadata_loop(
     };
 
     let mut pending_hashes: HashSet<String> = HashSet::new();
+    let mut pending_since: HashMap<String, Instant> = HashMap::new();
     let mut added_hashes: HashSet<String> = HashSet::new();
 
     loop {
-        while pending_hashes.len() < MAX_CONCURRENT_MAGNETS {
+        // Evict hashes that have been pending too long (no metadata) so we free slots for new ones.
+        let now = Instant::now();
+        pending_hashes.retain(|hash| {
+            let keep = pending_since
+                .get(hash)
+                .map(|t| now.saturating_duration_since(*t) < PENDING_TIMEOUT)
+                .unwrap_or(true);
+            if !keep {
+                pending_since.remove(hash);
+            }
+            keep
+        });
+
+        // Drain channel: accept new hashes. When at cap, evict the oldest pending (discard stuck lookup) so we keep crawling.
+        loop {
             match rx.try_recv() {
                 Ok(hash) => {
                     if pending_hashes.contains(&hash) || added_hashes.contains(&hash) {
                         continue;
                     }
+                    if pending_hashes.len() >= max_concurrent_magnets {
+                        if let Some((oldest_hash, _)) = pending_since.iter().min_by_key(|(_, t)| *t) {
+                            let oldest = oldest_hash.clone();
+                            pending_hashes.remove(&oldest);
+                            pending_since.remove(&oldest);
+                        }
+                    }
                     let magnet = format!("magnet:?xt=urn:btih:{}", hash);
                     pending_hashes.insert(hash.clone());
+                    pending_since.insert(hash.clone(), Instant::now());
                     let session = Arc::clone(&session);
                     tokio::spawn(async move {
                         let _ = session.add_torrent(AddTorrent::from_url(magnet), None).await;
@@ -227,6 +291,7 @@ pub async fn run_metadata_loop(
         for e in &new_entries {
             added_hashes.insert(e.hash.clone());
             pending_hashes.remove(&e.hash);
+            pending_since.remove(&e.hash);
         }
         let new_count = new_entries.len();
         if new_count > 0 {

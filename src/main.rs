@@ -1,3 +1,4 @@
+mod config;
 mod spider;
 mod state;
 mod ui;
@@ -77,6 +78,8 @@ fn save_magnet_to_file(entry: &TorrentEntry) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app_config = config::load_config();
+
     crossterm::terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
     crossterm::execute!(stdout, crossterm::terminal::EnterAlternateScreen)?;
@@ -90,7 +93,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     let tx_dht = tx.clone();
     let conn_dht = connection.clone();
-    std::thread::spawn(move || spider::run_dht_thread(tx_dht, conn_dht));
+    let dht_config = spider::DhtDiscoveryConfig {
+        passive: app_config.passive,
+        active: app_config.active,
+        find_node_interval_secs: app_config.find_node_interval_secs,
+        find_node_burst_size: app_config.find_node_burst_size,
+    };
+    std::thread::spawn(move || spider::run_dht_thread(tx_dht, conn_dht, dht_config));
 
     let torrents_meta = Arc::clone(&torrents);
     std::thread::spawn(move || {
@@ -98,7 +107,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        rt.block_on(spider::run_metadata_loop(rx, torrents_meta, 1));
+        rt.block_on(spider::run_metadata_loop(
+            rx,
+            torrents_meta,
+            1,
+            app_config.max_concurrent_magnets,
+        ));
     });
 
     let mut app = App::new(Arc::clone(&torrents), connection.clone());

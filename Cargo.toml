@@ -1,6 +1,6 @@
 [package]
 name = "blackwidow"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 
 [dependencies]
@@ -14,6 +14,7 @@ fastrand = "2"
 hex = "0.4"
 arboard = "3"
 opener = "0.8"
+configparser = "3"
 
 [patch.crates-io]
 # Re-exports RequestTypeSpecific, GetPeersRequestArguments, PutRequest for passive DHT discovery

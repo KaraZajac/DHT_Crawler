@@ -1,6 +1,6 @@
 # Black Widow
 
-**v1.0.1** — A magnet spider that discovers BitTorrent info from the DHT network. Built with Rust and [ratatui](https://ratatui.rs/). No database — discovered torrents are shown in the TUI only.
+**v1.0.2** — A magnet spider that discovers BitTorrent info from the DHT network. Built with Rust and [ratatui](https://ratatui.rs/). No database — discovered torrents are shown in the TUI only.
 
 ## Features
 
@@ -17,11 +17,51 @@ cargo build --release
 ./target/release/blackwidow
 ```
 
+## Configuration
+
+On first run, Black Widow creates **~/.config/blackwidow/** and **~/.config/blackwidow/config.ini** if they don’t exist. The config file is INI-style:
+
+```ini
+[blackwidow]
+passive = true
+active = true
+max_concurrent_magnets = 500
+find_node_interval_secs = 30
+find_node_burst_size = 5
+```
+
+- **passive** — Capture info hashes from incoming DHT requests (`get_peers` / `announce_peer`). Set to `false` to disable.
+- **active** — Run active discovery (`get_peers(random_id)` loop). Set to `false` to disable.
+- **max_concurrent_magnets** — Max number of metadata fetches in flight at once (10–2000, default 500). Lower = less bandwidth and memory; higher = more concurrent lookups and faster discovery when many hashes are available.
+- **find_node_interval_secs** — How often to run find_node to refresh/expand the DHT routing table, in seconds (5–600, default 30). Only used when active discovery is on.
+- **find_node_burst_size** — Number of find_node calls per refresh (1–20, default 5). Each call uses a different random target ID, so a burst discovers nodes across more of the ID space and grows the routing table faster. Only used when active discovery is on.
+
+You can run in passive-only mode (no active probing), active-only mode (no forwarding of incoming requests), or both (default).
+
 ## Requirements
 
 - Rust 1.70+
 - A network that allows DHT (some networks block BitTorrent)
-- **Optional**: Open the DHT port (e.g. UDP 6881) on your router/firewall so the node can receive incoming announcements; otherwise only active discovery is used.
+- **Optional**: Open the DHT port (see below) so the node can receive incoming announcements; otherwise only active discovery is used.
+
+**Bandwidth**: Black Widow does not download torrent *content* (no files). It does download *metadata* (name, size, file list, etc.) for each discovered hash so it can show details in the TUI. With many hashes and long runs, metadata plus DHT traffic can add up. You can lower this by setting **max_concurrent_magnets** in `config.ini` (default 500).
+
+**Why did discovery stop at a low number?** Two common causes: (1) **Stuck slots** — we only show torrents whose metadata was fetched. Many hashes never get metadata (dead torrents, no seeders). We treat those as failed and discard them after 5 minutes, and when at the concurrency cap we evict the oldest pending lookup so we always accept new magnets from the DHT (prioritise crawling). (2) **Low passive traffic** — if your DHT port isn’t open or you’re not in other nodes’ routing tables, you only get the initial burst of passive traffic, then rely on active discovery (~10 random probes/sec), which finds new hashes slowly. Opening the DHT port (see below) helps. Other DHT nodes may treat you as a **“bad” or slow node** if we’re slow to respond (e.g. while busy in active discovery), which can reduce incoming requests; running in passive-only mode with the port open can make the node more responsive.
+
+### Getting more passive traffic
+
+Passive discovery is when other clients send `get_peers` / `announce_peer` to your node; you get their info hashes without probing. To get more of it:
+
+1. **Open the DHT port** on your router and firewall so your node is reachable from the internet. The DHT typically uses **UDP 6881** (or another port if your mainline build binds elsewhere). Forward that UDP port to the machine running Black Widow. If the port is closed, you only get traffic from nodes you contact first (e.g. bootstrap), so passive traffic stays low.
+2. **Run for a while** — as you respond to DHT requests, other nodes put you in their routing tables. The longer you’re reachable, the more often you’ll be chosen for get_peers/announce_peer and the more hashes you’ll see.
+
+You can check if your port is open with a port-checker site (UDP) or another device on a different network.
+
+### How the DHT works (in this app)
+
+We **do not** keep re-requesting nodes from the bootstrap list. Bootstrap nodes are used **once at startup**: we contact them to get an initial set of nodes and build a routing table. After that, all traffic (get_peers, find_node) uses that table, and **responses from any node** can add more nodes to the table. So we discover more of the network over time from normal traffic.
+
+In addition, we periodically run a **find_node burst** (interval **find_node_interval_secs**, default 30s; **find_node_burst_size** calls per burst, default 5) so the DHT layer refreshes and expands the routing table. Each call uses a different random target ID, so we discover nodes across more of the network. That way we don’t rely only on the initial bootstrap or on get_peers responses.
 
 ## Keys
 

@@ -199,10 +199,11 @@ dependencies = [
 
 [[package]]
 name = "blackwidow"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "arboard",
  "chrono",
+ "configparser",
  "crossterm",
  "fastrand",
  "hex 0.4.3",
@@ -365,6 +366,12 @@ name = "compression-core"
 version = "0.4.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75984efb6ed102a0d42db99afb6c1948f0380d1d91808d5529916e6c08b49d8d"
+
+[[package]]
+name = "configparser"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e57e3272f0190c3f1584272d613719ba5fc7df7f4942fe542e63d949cf3a649b"
 
 [[package]]
 name = "const_panic"
