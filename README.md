@@ -1,6 +1,6 @@
 # Black Widow
 
-**v1.0.2** — A magnet spider that discovers BitTorrent info from the DHT network. Built with Rust and [ratatui](https://ratatui.rs/). No database — discovered torrents are shown in the TUI only.
+**v1.0.3** — A magnet spider that discovers BitTorrent info from the DHT network. Built with Rust and [ratatui](https://ratatui.rs/). No database — discovered torrents are shown in the TUI only.
 
 ## Features
 
@@ -37,6 +37,8 @@ find_node_burst_size = 5
 - **find_node_burst_size** — Number of find_node calls per refresh (1–20, default 5). Each call uses a different random target ID, so a burst discovers nodes across more of the ID space and grows the routing table faster. Only used when active discovery is on.
 
 You can run in passive-only mode (no active probing), active-only mode (no forwarding of incoming requests), or both (default).
+
+**Cache**: The discovered torrent list is saved to **~/.config/blackwidow/cache.json** every 30 seconds and when you quit (**q**). On the next start, that list is loaded so you keep your previous discoveries. Cached hashes are not re-fetched for metadata.
 
 ## Requirements
 

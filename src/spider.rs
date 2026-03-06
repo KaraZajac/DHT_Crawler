@@ -6,7 +6,7 @@
 //! responses from the network add more nodes to that table. We periodically call find_node
 //! to refresh and expand the routing table so we don't rely only on the initial bootstrap.
 
-use crate::state::{ConnectionStatus, TorrentEntry};
+use crate::state::{ConnectionStatus, DiscoveryStats, TorrentEntry};
 use chrono::Utc;
 use librqbit::{AddTorrent, Session};
 use mainline::{
@@ -182,11 +182,14 @@ pub fn run_dht_thread(
 }
 
 /// Run the metadata fetcher: receive hashes from channel, add to librqbit, push TorrentEntry when metadata is ready.
+/// Preloaded hashes (e.g. from cache) are treated as already added so we don't re-fetch their metadata.
 pub async fn run_metadata_loop(
     rx: std::sync::mpsc::Receiver<String>,
     torrents: Arc<Mutex<Vec<TorrentEntry>>>,
     mut next_id: u64,
     max_concurrent_magnets: usize,
+    stats: Arc<DiscoveryStats>,
+    preloaded_hashes: std::collections::HashSet<String>,
 ) {
     let download_dir = std::env::temp_dir().join("blackwidow_spider");
     let _ = std::fs::create_dir_all(&download_dir);
@@ -198,13 +201,22 @@ pub async fn run_metadata_loop(
         }
     };
 
+    stats.set_start_secs(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    );
+
     let mut pending_hashes: HashSet<String> = HashSet::new();
     let mut pending_since: HashMap<String, Instant> = HashMap::new();
-    let mut added_hashes: HashSet<String> = HashSet::new();
+    let mut added_hashes: HashSet<String> = preloaded_hashes;
+    stats.set_completed(added_hashes.len());
 
     loop {
         // Evict hashes that have been pending too long (no metadata) so we free slots for new ones.
         let now = Instant::now();
+        let before_retain = pending_hashes.len();
         pending_hashes.retain(|hash| {
             let keep = pending_since
                 .get(hash)
@@ -215,6 +227,10 @@ pub async fn run_metadata_loop(
             }
             keep
         });
+        let evicted_timeout = before_retain.saturating_sub(pending_hashes.len());
+        if evicted_timeout > 0 {
+            stats.add_evicted(evicted_timeout);
+        }
 
         // Drain channel: accept new hashes. When at cap, evict the oldest pending (discard stuck lookup) so we keep crawling.
         loop {
@@ -228,11 +244,13 @@ pub async fn run_metadata_loop(
                             let oldest = oldest_hash.clone();
                             pending_hashes.remove(&oldest);
                             pending_since.remove(&oldest);
+                            stats.add_evicted(1);
                         }
                     }
                     let magnet = format!("magnet:?xt=urn:btih:{}", hash);
                     pending_hashes.insert(hash.clone());
                     pending_since.insert(hash.clone(), Instant::now());
+                    stats.add_received(1);
                     let session = Arc::clone(&session);
                     tokio::spawn(async move {
                         let _ = session.add_torrent(AddTorrent::from_url(magnet), None).await;
@@ -293,6 +311,8 @@ pub async fn run_metadata_loop(
             pending_hashes.remove(&e.hash);
             pending_since.remove(&e.hash);
         }
+        stats.set_pending(pending_hashes.len());
+        stats.set_completed(added_hashes.len());
         let new_count = new_entries.len();
         if new_count > 0 {
             let start_id = next_id;

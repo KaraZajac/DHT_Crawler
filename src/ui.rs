@@ -1,6 +1,6 @@
 //! TUI: Black Widow layout, Torrents table, key handling, download menu.
 
-use crate::state::{ConnectionStatus, TorrentEntry};
+use crate::state::{ConnectionStatus, DiscoveryStats, TorrentEntry};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,6 +16,8 @@ pub struct App {
     #[allow(dead_code)]
     pub torrents: Arc<Mutex<Vec<TorrentEntry>>>,
     pub connection: ConnectionStatus,
+    pub discovery_stats: Arc<DiscoveryStats>,
+    pub max_concurrent_magnets: usize,
     pub table_state: TableState,
     pub message: String,
     pub show_download_menu: bool,
@@ -25,10 +27,17 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(torrents: Arc<Mutex<Vec<TorrentEntry>>>, connection: ConnectionStatus) -> Self {
+    pub fn new(
+        torrents: Arc<Mutex<Vec<TorrentEntry>>>,
+        connection: ConnectionStatus,
+        discovery_stats: Arc<DiscoveryStats>,
+        max_concurrent_magnets: usize,
+    ) -> Self {
         Self {
             torrents,
             connection,
+            discovery_stats,
+            max_concurrent_magnets,
             table_state: TableState::default(),
             message: String::new(),
             show_download_menu: false,
@@ -83,6 +92,7 @@ impl App {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(3),
+                Constraint::Length(3),
                 Constraint::Min(5),
                 Constraint::Length(3),
                 Constraint::Length(1),
@@ -102,7 +112,10 @@ impl App {
             .split(header_inner);
 
         let version = env!("CARGO_PKG_VERSION");
-        let title = Paragraph::new(Line::from(Span::raw(format!("Black Widow v{}", version))));
+        let title = Paragraph::new(Line::from(vec![
+            Span::styled("Black Widow", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" v{}", version), Style::default().fg(Color::DarkGray)),
+        ]));
         frame.render_widget(title, header_chunks[0]);
 
         let connected = self.connection.get();
@@ -114,6 +127,53 @@ impl App {
         };
         let status = Paragraph::new(Line::from(Span::styled(bullet, status_style)));
         frame.render_widget(status, header_chunks[1]);
+
+        let s = &self.discovery_stats;
+        let received = s.get_received();
+        let start = s.get_start_secs();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let elapsed_secs = now_secs.saturating_sub(start);
+        let rate_str = if start == 0 || elapsed_secs < 60 {
+            String::new()
+        } else {
+            let rate = received as f64 / (elapsed_secs as f64 / 60.0);
+            format!(" ({:.1}/min)", rate)
+        };
+        let stats_block = Block::default()
+            .title(Span::styled(" discovery ", Style::default().fg(Color::Cyan)))
+            .borders(Borders::ALL);
+        let stats_inner = stats_block.inner(chunks[1]);
+        frame.render_widget(stats_block, chunks[1]);
+        let stats_line = Line::from(vec![
+            Span::styled("Pending: ", Style::default().fg(Color::Blue)),
+            Span::styled(
+                format!("{}/{}", s.get_pending(), self.max_concurrent_magnets),
+                Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" | "),
+            Span::styled("Completed: ", Style::default().fg(Color::Green)),
+            Span::styled(
+                s.get_completed().to_string(),
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" | "),
+            Span::styled("From DHT: ", Style::default().fg(Color::Cyan)),
+            Span::styled(
+                format!("{}{}", received, rate_str),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" | "),
+            Span::styled("Evicted: ", Style::default().fg(Color::Yellow)),
+            Span::styled(
+                s.get_evicted().to_string(),
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        ]);
+        let stats_para = Paragraph::new(stats_line);
+        frame.render_widget(stats_para, stats_inner);
 
         let rows: Vec<Row> = torrents
             .iter()
@@ -138,13 +198,23 @@ impl App {
         ];
         let table = Table::new(rows, widths)
             .header(
-                Row::new(TABLE_HEADER.iter().map(|s| Cell::from(*s).style(Style::default().add_modifier(Modifier::BOLD))))
-                    .style(Style::default()),
+                Row::new(TABLE_HEADER.iter().map(|s| {
+                    Cell::from(*s).style(
+                        Style::default()
+                            .fg(Color::Magenta)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                }))
+                .style(Style::default()),
             )
-            .block(Block::default().title(" Torrents ").borders(Borders::ALL))
+            .block(
+                Block::default()
+                    .title(Span::styled(" Torrents ", Style::default().fg(Color::Magenta)))
+                    .borders(Borders::ALL),
+            )
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
 
-        frame.render_stateful_widget(table, chunks[1], &mut self.table_state);
+        frame.render_stateful_widget(table, chunks[2], &mut self.table_state);
 
         let status_msg: String = if !self.message.is_empty() {
             self.message.clone()
@@ -156,19 +226,24 @@ impl App {
             format!("Torrents: {}", torrents.len())
         };
         let status_block = Block::default()
-            .title(" status ")
+            .title(Span::styled(" status ", Style::default().fg(Color::Green)))
             .borders(Borders::ALL);
-        let status_inner = status_block.inner(chunks[2]);
-        frame.render_widget(status_block, chunks[2]);
-        let msg = Paragraph::new(status_msg).wrap(Wrap { trim: true });
+        let status_inner = status_block.inner(chunks[3]);
+        frame.render_widget(status_block, chunks[3]);
+        let msg_style = if self.connection.get() && !torrents.is_empty() {
+            Style::default().fg(Color::Green)
+        } else {
+            Style::default()
+        };
+        let msg = Paragraph::new(Line::from(Span::styled(status_msg, msg_style))).wrap(Wrap { trim: true });
         frame.render_widget(msg, status_inner);
 
         let help = Paragraph::new(Line::from(vec![
-            Span::raw("↑/↓: Select "),
-            Span::raw("| Enter: Download menu "),
-            Span::raw("| q: Quit"),
+            Span::styled("↑/↓: Select ", Style::default().fg(Color::DarkGray)),
+            Span::styled("| Enter: Download menu ", Style::default().fg(Color::DarkGray)),
+            Span::styled("| q: Quit", Style::default().fg(Color::DarkGray)),
         ]));
-        frame.render_widget(help, chunks[3]);
+        frame.render_widget(help, chunks[4]);
 
         if self.show_download_menu {
             if let Some(ref entry) = self.selected_for_download {
@@ -197,7 +272,7 @@ fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: u
     let area = frame.area();
     let popup = centered_rect(area, 70, 20);
     let block = Block::default()
-        .title(" Download ")
+        .title(Span::styled(" Download ", Style::default().fg(Color::Yellow)))
         .borders(Borders::ALL);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
@@ -222,14 +297,18 @@ fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: u
     let creation = if entry.creation_date.is_empty() { "—" } else { entry.creation_date.trim() };
     let comment_val = truncate(&entry.comment, w.saturating_sub(12));
 
+    let label = |s: &str| Span::styled(format!("{}: ", s), Style::default().fg(Color::Cyan));
     let mut lines = vec![
-        Line::from(format!("Name: {}", name_val)),
-        Line::from(format!("Hash: {}", hash_val)),
-        Line::from(format!("Length: {}", format_size(entry.length))),
-        Line::from(format!("Pieces: {}", entry.pieces)),
-        Line::from(format!("Files: {}", entry.files)),
-        Line::from(format!("Creation Date: {}", creation)),
-        Line::from(format!("Comment: {}", comment_val)),
+        Line::from(vec![label("Name"), Span::raw(name_val)]),
+        Line::from(vec![label("Hash"), Span::raw(hash_val)]),
+        Line::from(vec![
+            label("Length"),
+            Span::styled(format_size(entry.length), Style::default().fg(Color::Green)),
+        ]),
+        Line::from(vec![label("Pieces"), Span::raw(entry.pieces.to_string())]),
+        Line::from(vec![label("Files"), Span::raw(entry.files.to_string())]),
+        Line::from(vec![label("Creation Date"), Span::raw(creation.to_string())]),
+        Line::from(vec![label("Comment"), Span::raw(comment_val)]),
         Line::from(""),
     ];
     let options = ["Copy magnet URL", "Save magnet to file", "Open in BitTorrent"];
@@ -247,7 +326,10 @@ fn draw_download_menu(frame: &mut Frame, entry: &TorrentEntry, selected_index: u
         lines.push(Line::from(Span::styled(full_row, style)));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from("↑/↓ Select  Enter Run  Esc Close"));
+    lines.push(Line::from(Span::styled(
+        "↑/↓ Select  Enter Run  Esc Close",
+        Style::default().fg(Color::DarkGray),
+    )));
     let para = Paragraph::new(lines).wrap(Wrap { trim: true });
     frame.render_widget(para, inner);
 }

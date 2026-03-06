@@ -1,3 +1,4 @@
+mod cache;
 mod config;
 mod spider;
 mod state;
@@ -6,12 +7,13 @@ mod ui;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use std::collections::HashSet;
 use std::io;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use state::{ConnectionStatus, TorrentEntry};
+use state::{ConnectionStatus, DiscoveryStats, TorrentEntry};
 use ui::App;
 
 /// Build magnet URI; adds dn= (name) and xl= (length) when present for richer magnets.
@@ -86,9 +88,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let torrents: Arc<Mutex<Vec<TorrentEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    let cached = cache::load_cache();
+    let next_id = cached
+        .iter()
+        .map(|e| e.id)
+        .max()
+        .map(|n| n + 1)
+        .unwrap_or(1);
+    let preloaded_hashes: HashSet<String> = cached.iter().map(|e| e.hash.clone()).collect();
+
+    let torrents: Arc<Mutex<Vec<TorrentEntry>>> = Arc::new(Mutex::new(cached));
     let torrents_main = Arc::clone(&torrents);
     let connection = ConnectionStatus::new();
+    let discovery_stats = Arc::new(DiscoveryStats::new());
 
     let (tx, rx) = mpsc::channel();
     let tx_dht = tx.clone();
@@ -102,6 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || spider::run_dht_thread(tx_dht, conn_dht, dht_config));
 
     let torrents_meta = Arc::clone(&torrents);
+    let stats_meta = Arc::clone(&discovery_stats);
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -110,17 +123,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rt.block_on(spider::run_metadata_loop(
             rx,
             torrents_meta,
-            1,
+            next_id,
             app_config.max_concurrent_magnets,
+            stats_meta,
+            preloaded_hashes,
         ));
     });
 
-    let mut app = App::new(Arc::clone(&torrents), connection.clone());
+    let mut app = App::new(
+        Arc::clone(&torrents),
+        connection.clone(),
+        discovery_stats,
+        app_config.max_concurrent_magnets,
+    );
+
+    let mut last_save = Instant::now();
+    const SAVE_INTERVAL: Duration = Duration::from_secs(30);
 
     loop {
         let mut list = torrents_main.lock().unwrap().clone();
         list.sort_by_key(|e| e.id);
         terminal.draw(|frame| app.draw(frame, &list))?;
+
+        if last_save.elapsed() >= SAVE_INTERVAL {
+            cache::save_cache(&list);
+            last_save = Instant::now();
+        }
 
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
@@ -192,7 +220,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 match key.code {
-                    KeyCode::Char('q') => break,
+                    KeyCode::Char('q') => {
+                        let list = torrents_main.lock().unwrap().clone();
+                        cache::save_cache(&list);
+                        break;
+                    }
                     KeyCode::Up => app.previous_row(list.len()),
                     KeyCode::Down => app.next_row(list.len()),
                     KeyCode::Enter => app.select_for_download(&list),
