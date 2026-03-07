@@ -122,6 +122,8 @@ pub fn run_dht_thread(
         None
     };
     let filter: Box<dyn RequestFilter> = Box::new(PassiveDiscoveryFilter { tx: tx_opt });
+    /// Timeout for get_peers/find_node so we don't block forever on unresponsive networks.
+    const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
     let dht = match Dht::builder()
         .server_mode()
         .server_settings(ServerSettings {
@@ -129,6 +131,7 @@ pub fn run_dht_thread(
             ..ServerSettings::default()
         })
         .bootstrap(DHT_BOOTSTRAP)
+        .request_timeout(REQUEST_TIMEOUT)
         .build()
     {
         Ok(d) => d,

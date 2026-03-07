@@ -17,6 +17,14 @@ cargo build --release
 ./target/release/blackwidow
 ```
 
+To see panics or errors (e.g. if discovery stops and you want to check for a crash), run from a terminal so stderr is visible:
+
+```bash
+./target/release/blackwidow
+```
+
+Or `cargo run --release` from the project directory. Any panic or `eprintln!` output will appear in that terminal.
+
 ## Configuration
 
 On first run, Black Widow creates **~/.config/blackwidow/** and **~/.config/blackwidow/config.ini** if they don’t exist. The config file is INI-style:
