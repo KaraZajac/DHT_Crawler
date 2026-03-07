@@ -2,6 +2,8 @@
 
 **v1.0.3** — A magnet spider that discovers BitTorrent info from the DHT network. Built with Rust and [ratatui](https://ratatui.rs/). No database — discovered torrents are shown in the TUI only.
 
+![Black Widow](images/blackwidow.png)
+
 ## Features
 
 - **DHT spider**: Runs a Mainline DHT node in server mode (via a [patched mainline](https://github.com/KaraZajac/mainline) fork). Receives **announcements** from the network: incoming `get_peers` and `announce_peer` requests are captured and their info hashes are added for metadata lookup. Also runs active discovery (`get_peers(random_id)`) as a fallback. Magnets are fed to [librqbit](https://crates.io/crates/librqbit) to fetch metadata.

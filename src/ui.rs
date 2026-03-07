@@ -9,6 +9,7 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const TABLE_HEADER: &[&str] = &["ID", "Hash", "Name", "Size", "Date"];
 
@@ -18,6 +19,7 @@ pub struct App {
     pub connection: ConnectionStatus,
     pub discovery_stats: Arc<DiscoveryStats>,
     pub max_concurrent_magnets: usize,
+    pub start: Instant,
     pub table_state: TableState,
     pub message: String,
     pub show_download_menu: bool,
@@ -32,12 +34,14 @@ impl App {
         connection: ConnectionStatus,
         discovery_stats: Arc<DiscoveryStats>,
         max_concurrent_magnets: usize,
+        start: Instant,
     ) -> Self {
         Self {
             torrents,
             connection,
             discovery_stats,
             max_concurrent_magnets,
+            start,
             table_state: TableState::default(),
             message: String::new(),
             show_download_menu: false,
@@ -107,7 +111,7 @@ impl App {
             .direction(Direction::Horizontal)
             .constraints([
                 Constraint::Min(0),
-                Constraint::Length(2),
+                Constraint::Length(10),
             ])
             .split(header_inner);
 
@@ -118,6 +122,11 @@ impl App {
         ]));
         frame.render_widget(title, header_chunks[0]);
 
+        let elapsed = self.start.elapsed();
+        let total_mins = elapsed.as_secs() / 60;
+        let hours = total_mins / 60;
+        let mins = total_mins % 60;
+        let runtime = format!("{}:{:02}", hours, mins);
         let connected = self.connection.get();
         let bullet = if connected { "●" } else { "○" };
         let status_style = if connected {
@@ -125,7 +134,11 @@ impl App {
         } else {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
         };
-        let status = Paragraph::new(Line::from(Span::styled(bullet, status_style)));
+        let status = Paragraph::new(Line::from(vec![
+            Span::styled(runtime, Style::default().fg(Color::DarkGray)),
+            Span::raw(" "),
+            Span::styled(bullet, status_style),
+        ]));
         frame.render_widget(status, header_chunks[1]);
 
         let s = &self.discovery_stats;

@@ -80,6 +80,7 @@ fn save_magnet_to_file(entry: &TorrentEntry) -> String {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let start = Instant::now();
     let app_config = config::load_config();
 
     crossterm::terminal::enable_raw_mode()?;
@@ -135,6 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         connection.clone(),
         discovery_stats,
         app_config.max_concurrent_magnets,
+        start,
     );
 
     let mut last_save = Instant::now();
