@@ -1,15 +1,16 @@
 //! Persist discovered torrents to disk so they survive restarts.
 //!
-//! Cache file: ~/.config/blackwidow/cache.json (same dir as config.ini).
+//! Cache file: ~/.config/dht_crawler/cache.json (same dir as config.ini).
 
 use crate::state::TorrentEntry;
 use std::path::PathBuf;
 
 const CACHE_FILENAME: &str = "cache.json";
+const CONFIG_DIR_NAME: &str = "dht_crawler";
 
 fn cache_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).map(|h| {
-        h.join(".config").join("blackwidow")
+        h.join(".config").join(CONFIG_DIR_NAME)
     })
 }
 

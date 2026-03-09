@@ -1,13 +1,13 @@
 //! Config directory and config.ini loading.
 //!
-//! Ensures ~/.config/blackwidow exists and config.ini exists with defaults (passive = true, active = true).
+//! Ensures ~/.config/dht_crawler exists and config.ini exists with defaults (passive = true, active = true).
 
 use std::path::PathBuf;
 
-const CONFIG_DIR_NAME: &str = "blackwidow";
+const CONFIG_DIR_NAME: &str = "dht_crawler";
 const CONFIG_FILENAME: &str = "config.ini";
-const SECTION: &str = "blackwidow";
-const DEFAULT_INI: &str = "[blackwidow]\npassive = true\nactive = true\nmax_concurrent_magnets = 500\nfind_node_interval_secs = 30\nfind_node_burst_size = 5\n";
+const SECTION: &str = "dht_crawler";
+const DEFAULT_INI: &str = "[dht_crawler]\npassive = true\nactive = true\nmax_concurrent_magnets = 500\nfind_node_interval_secs = 30\nfind_node_burst_size = 5\n";
 
 /// Discovery mode and limits.
 #[derive(Debug, Clone)]
@@ -44,7 +44,7 @@ const FIND_NODE_BURST_SIZE_MIN: usize = 1;
 const FIND_NODE_BURST_SIZE_MAX: usize = 20;
 const FIND_NODE_BURST_SIZE_DEFAULT: usize = 5;
 
-/// Returns ~/.config/blackwidow (Unix). Uses HOME env var.
+/// Returns ~/.config/dht_crawler (Unix). Uses HOME env var.
 fn config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).map(|h| {
         h.join(".config").join(CONFIG_DIR_NAME)
@@ -76,7 +76,7 @@ fn parse_bool(s: &str) -> bool {
     }
 }
 
-/// Load config from ~/.config/blackwidow/config.ini. Creates dir and default file if missing.
+/// Load config from ~/.config/dht_crawler/config.ini. Creates dir and default file if missing.
 /// On parse error or missing keys, returns default (passive=true, active=true).
 pub fn load_config() -> AppConfig {
     let path = match ensure_config_file() {

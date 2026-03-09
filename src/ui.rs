@@ -1,4 +1,4 @@
-//! TUI: Black Widow layout, Torrents table, key handling, download menu.
+//! TUI: DHT Crawler layout, Torrents table, key handling, download menu.
 
 use crate::state::{ConnectionStatus, DiscoveryStats, TorrentEntry};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -117,8 +117,8 @@ impl App {
 
         let version = env!("CARGO_PKG_VERSION");
         let title = Paragraph::new(Line::from(vec![
-            Span::styled("Black Widow", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" v{}", version), Style::default().fg(Color::DarkGray)),
+            Span::styled("DHT Crawler", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" v{}", version), Style::default().fg(Color::White)),
         ]));
         frame.render_widget(title, header_chunks[0]);
 
@@ -135,7 +135,7 @@ impl App {
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
         };
         let status = Paragraph::new(Line::from(vec![
-            Span::styled(runtime, Style::default().fg(Color::DarkGray)),
+            Span::styled(runtime, Style::default().fg(Color::White)),
             Span::raw(" "),
             Span::styled(bullet, status_style),
         ]));

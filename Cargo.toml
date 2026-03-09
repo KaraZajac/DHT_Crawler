@@ -1,7 +1,8 @@
 [package]
-name = "blackwidow"
+name = "dht_crawler"
 version = "1.0.3"
 edition = "2021"
+description = "A magnet spider that discovers BitTorrent info from the DHT network"
 
 [dependencies]
 ratatui = "0.28"

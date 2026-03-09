@@ -194,7 +194,7 @@ pub async fn run_metadata_loop(
     stats: Arc<DiscoveryStats>,
     preloaded_hashes: std::collections::HashSet<String>,
 ) {
-    let download_dir = std::env::temp_dir().join("blackwidow_spider");
+    let download_dir = std::env::temp_dir().join("dht_crawler_spider");
     let _ = std::fs::create_dir_all(&download_dir);
     let session = match Session::new(download_dir).await {
         Ok(s) => s,
