@@ -1,6 +1,6 @@
 [package]
 name = "dht_crawler"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 description = "A magnet spider that discovers BitTorrent info from the DHT network"
 
@@ -8,7 +8,7 @@ description = "A magnet spider that discovers BitTorrent info from the DHT netwo
 ratatui = "0.28"
 crossterm = "0.28"
 chrono = { version = "0.4", features = ["serde"] }
-mainline = "6.1"
+mainline = { path = "mainline" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 librqbit = "8.1"
@@ -18,7 +18,3 @@ hex = "0.4"
 arboard = "3"
 opener = "0.8"
 configparser = "3"
-
-[patch.crates-io]
-# Re-exports RequestTypeSpecific, GetPeersRequestArguments, PutRequest for passive DHT discovery
-mainline = { git = "https://github.com/KaraZajac/mainline.git", branch = "export-request-types" }
