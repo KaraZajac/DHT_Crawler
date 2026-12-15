@@ -84,3 +84,7 @@ In addition, we periodically run a **find_node burst** (interval **find_node_int
 - **3**: (in menu) Open in BitTorrent (default client)
 - **Esc**: (in menu) Close menu
 - **q**: Quit
+
+## Community
+
+Questions and ideas are welcome in this project's thread in [The Abyss](https://discord.gg/TGh8Ww2acj), my Discord server for cybersecurity, geopolitics, elections and privacy.
